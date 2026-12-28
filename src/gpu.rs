@@ -1,6 +1,6 @@
 use std::sync::mpsc;
 
-use super::{camera_at, FlameRenderer, FRAME_RATE, HEIGHT, POINTS_PER_FRAME, WIDTH};
+use super::{camera_at, FlameRenderer, RenderConfig, FRAME_RATE};
 
 const WORKGROUP_SIZE: u32 = 256;
 const POINT_SIZE: u64 = 32;
@@ -14,10 +14,11 @@ pub(super) struct GpuRenderer {
     points: wgpu::Buffer,
     readback: wgpu::Buffer,
     accumulator: FlameRenderer,
+    config: RenderConfig,
 }
 
 impl GpuRenderer {
-    pub(super) fn new(require_hardware: bool) -> Result<Self, String> {
+    pub(super) fn new(require_hardware: bool, config: RenderConfig) -> Result<Self, String> {
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -47,7 +48,7 @@ impl GpuRenderer {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let points_size = POINTS_PER_FRAME as u64 * POINT_SIZE;
+        let points_size = config.points_per_frame as u64 * POINT_SIZE;
         let points = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("generated flame points"),
             size: points_size,
@@ -96,8 +97,13 @@ impl GpuRenderer {
             params,
             points,
             readback,
-            accumulator: FlameRenderer::new(),
+            accumulator: FlameRenderer::with_config(config),
+            config,
         })
+    }
+
+    pub(super) fn config(&self) -> RenderConfig {
+        self.config
     }
 
     pub(super) fn render(&mut self, frame: &mut [u8], frame_number: u32) -> Result<(), String> {
@@ -115,7 +121,11 @@ impl GpuRenderer {
             });
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, &self.bind_group, &[]);
-            pass.dispatch_workgroups((POINTS_PER_FRAME as u32).div_ceil(WORKGROUP_SIZE), 1, 1);
+            pass.dispatch_workgroups(
+                (self.config.points_per_frame as u32).div_ceil(WORKGROUP_SIZE),
+                1,
+                1,
+            );
         }
         encoder.copy_buffer_to_buffer(&self.points, 0, &self.readback, 0, self.points.size());
         let submission = self.queue.submit(Some(encoder.finish()));
@@ -149,9 +159,9 @@ impl GpuRenderer {
         let mut words = Vec::with_capacity(20);
         words.extend([
             time.to_bits(),
-            POINTS_PER_FRAME as u32,
-            WIDTH as u32,
-            HEIGHT as u32,
+            self.config.points_per_frame as u32,
+            self.config.width as u32,
+            self.config.height as u32,
         ]);
         for vector in [camera.position, camera.right, camera.up, camera.forward] {
             words.extend(vector.into_iter().map(f32::to_bits));

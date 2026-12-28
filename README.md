@@ -35,12 +35,21 @@ By default, FFmpeg also mixes a generated stereo synth soundtrack into the
 stream: detuned bass and minor-key harmonics with slow modulation and echo.
 It is loudness-normalized to -14 LUFS and limited to -1 dBTP before encoding.
 Pass `--no-audio` to stream video only.
+Use `--low-res` to stream at 640x360 with 35,000 samples per frame instead of
+1280x720 with 140,000 samples. This reduces both rendering work and output
+resolution on lower-performance machines.
 
 ```sh
 cargo run --release -- --renderer gpu rtmp://live.twitch.tv/app/YOUR_STREAM_KEY
 ```
 
+For a lower-performance machine:
+
+```sh
+cargo run --release -- --low-res rtmp://live.twitch.tv/app/YOUR_STREAM_KEY
+```
+
 For a secure/custom RTMP endpoint, pass its `rtmps://` or `rtmp://` URL instead.
-The stream is 1280x720 at 30 fps, encoded as H.264 in an FLV container. The
-renderer processes 140,000 samples per frame; the GPU backend iterates each
-sample 40 times. Run with `--release` for streaming. Stop it with Ctrl-C.
+The stream is H.264 in an FLV container at 30 fps. The renderer processes
+140,000 samples per frame by default; the GPU backend iterates each sample 40
+times. Run with `--release` for streaming. Stop it with Ctrl-C.

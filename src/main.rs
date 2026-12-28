@@ -12,6 +12,9 @@ const WIDTH: usize = 1280;
 const HEIGHT: usize = 720;
 const FRAME_RATE: u32 = 30;
 const POINTS_PER_FRAME: usize = 140_000;
+const LOW_WIDTH: usize = 640;
+const LOW_HEIGHT: usize = 360;
+const LOW_POINTS_PER_FRAME: usize = 35_000;
 const TAU: f32 = std::f32::consts::TAU;
 const AUDIO_SOURCE: &str = concat!(
     "aevalsrc=exprs=",
@@ -75,6 +78,31 @@ const TRANSFORMS: [Transform; 4] = [
         color: [1.00, 0.76, 0.24],
     },
 ];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct RenderConfig {
+    width: usize,
+    height: usize,
+    points_per_frame: usize,
+}
+
+impl RenderConfig {
+    const fn high() -> Self {
+        Self {
+            width: WIDTH,
+            height: HEIGHT,
+            points_per_frame: POINTS_PER_FRAME,
+        }
+    }
+
+    const fn low() -> Self {
+        Self {
+            width: LOW_WIDTH,
+            height: LOW_HEIGHT,
+            points_per_frame: LOW_POINTS_PER_FRAME,
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 enum Variation {
@@ -144,6 +172,7 @@ struct FlameRenderer {
     color: [f32; 3],
     rng: u32,
     density: Vec<[f32; 4]>,
+    config: RenderConfig,
 }
 
 enum RendererMode {
@@ -158,6 +187,13 @@ enum VideoRenderer {
 }
 
 impl VideoRenderer {
+    fn config(&self) -> RenderConfig {
+        match self {
+            Self::Cpu(renderer) => renderer.config,
+            Self::Gpu(renderer) => renderer.config(),
+        }
+    }
+
     fn render(&mut self, frame: &mut [u8], frame_number: u32) -> Result<(), String> {
         match self {
             Self::Cpu(renderer) => {
@@ -170,12 +206,13 @@ impl VideoRenderer {
 }
 
 impl FlameRenderer {
-    fn new() -> Self {
+    fn with_config(config: RenderConfig) -> Self {
         Self {
             orbit: [0.13, -0.08, 0.04],
             color: [0.4, 0.6, 1.0],
             rng: 0xA341_316C,
-            density: vec![[0.0; 4]; WIDTH * HEIGHT],
+            density: vec![[0.0; 4]; config.width * config.height],
+            config,
         }
     }
 
@@ -184,7 +221,7 @@ impl FlameRenderer {
         let time = frame_number as f32 / FRAME_RATE as f32;
         let camera = camera_at(time);
 
-        for _ in 0..POINTS_PER_FRAME {
+        for _ in 0..self.config.points_per_frame {
             let random = self.next_random();
             let choice = random % 100;
             let transform_index = match choice {
@@ -245,10 +282,11 @@ impl FlameRenderer {
             if depth <= 0.24 {
                 continue;
             }
-            let perspective = WIDTH as f32 * 0.46 / depth;
-            let screen_x =
-                (WIDTH as f32 * 0.5 + dot(relative, camera.right) * perspective) as isize;
-            let screen_y = (HEIGHT as f32 * 0.5 - dot(relative, camera.up) * perspective) as isize;
+            let perspective = self.config.width as f32 * 0.46 / depth;
+            let screen_x = (self.config.width as f32 * 0.5
+                + dot(relative, camera.right) * perspective) as isize;
+            let screen_y =
+                (self.config.height as f32 * 0.5 - dot(relative, camera.up) * perspective) as isize;
             self.accumulate(screen_x, screen_y);
         }
         self.finish_frame(frame);
@@ -302,16 +340,20 @@ impl FlameRenderer {
     }
 
     fn accumulate_color(&mut self, x: isize, y: isize, color: [f32; 3]) {
-        if x < 0 || y < 0 || x >= WIDTH as isize - 1 || y >= HEIGHT as isize - 1 {
+        if x < 0
+            || y < 0
+            || x >= self.config.width as isize - 1
+            || y >= self.config.height as isize - 1
+        {
             return;
         }
 
-        let index = y as usize * WIDTH + x as usize;
+        let index = y as usize * self.config.width + x as usize;
         for (offset, weight) in [
             (0, 0.5625),
             (1, 0.1875),
-            (WIDTH, 0.1875),
-            (WIDTH + 1, 0.0625),
+            (self.config.width, 0.1875),
+            (self.config.width + 1, 0.0625),
         ] {
             let pixel = &mut self.density[index + offset];
             pixel[0] += color[0] * weight;
@@ -477,6 +519,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut destination = None;
     let mut renderer_mode = RendererMode::Auto;
     let mut audio_enabled = true;
+    let mut render_config = RenderConfig::high();
     let mut args = env::args().skip(1);
     while let Some(argument) = args.next() {
         if argument == "--renderer" {
@@ -488,39 +531,41 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
         } else if argument == "--no-audio" {
             audio_enabled = false;
+        } else if argument == "--low-res" {
+            render_config = RenderConfig::low();
         } else if argument.starts_with("rtmp://") || argument.starts_with("rtmps://") {
             if destination.replace(argument).is_some() {
                 return Err("expected exactly one RTMP destination URL".into());
             }
         } else {
             return Err(
-                "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu] [--no-audio]"
+                "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu] [--low-res] [--no-audio]"
                     .into(),
             );
         }
     }
     let destination = destination.ok_or(
-        "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu] [--no-audio]",
+        "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu] [--low-res] [--no-audio]",
     )?;
 
     let mut renderer = match renderer_mode {
         RendererMode::Cpu => {
             eprintln!("Using CPU renderer");
-            VideoRenderer::Cpu(FlameRenderer::new())
+            VideoRenderer::Cpu(FlameRenderer::with_config(render_config))
         }
         RendererMode::Gpu => {
-            let renderer = GpuRenderer::new(false).map_err(io::Error::other)?;
+            let renderer = GpuRenderer::new(false, render_config).map_err(io::Error::other)?;
             eprintln!("Using GPU renderer");
             VideoRenderer::Gpu(renderer)
         }
-        RendererMode::Auto => match GpuRenderer::new(true) {
+        RendererMode::Auto => match GpuRenderer::new(true, render_config) {
             Ok(renderer) => {
                 eprintln!("Using GPU renderer");
                 VideoRenderer::Gpu(renderer)
             }
             Err(error) => {
                 eprintln!("GPU unavailable ({error}); falling back to CPU renderer");
-                VideoRenderer::Cpu(FlameRenderer::new())
+                VideoRenderer::Cpu(FlameRenderer::with_config(render_config))
             }
         },
     };
@@ -535,7 +580,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "-pixel_format",
         "rgb24",
         "-video_size",
-        &format!("{WIDTH}x{HEIGHT}"),
+        &format!("{}x{}", render_config.width, render_config.height),
         "-framerate",
         &FRAME_RATE.to_string(),
         "-i",
@@ -587,7 +632,7 @@ fn send_video(
         .ok_or_else(|| io::Error::other("could not open ffmpeg input"))?;
     let mut input = BufWriter::new(stdin);
     let mut frame_number = 0u32;
-    let mut frame = vec![0; WIDTH * HEIGHT * 3];
+    let mut frame = vec![0; renderer.config().width * renderer.config().height * 3];
 
     loop {
         let frame_start = Instant::now();
@@ -638,14 +683,15 @@ mod tests {
 
     #[test]
     fn gpu_renderer_produces_a_visible_frame_when_an_adapter_is_available() {
-        let mut gpu = match GpuRenderer::new(false) {
+        let config = RenderConfig::low();
+        let mut gpu = match GpuRenderer::new(false, config) {
             Ok(gpu) => gpu,
             Err(error) => {
                 eprintln!("skipping GPU render test: {error}");
                 return;
             }
         };
-        let mut frame = vec![0; WIDTH * HEIGHT * 3];
+        let mut frame = vec![0; config.width * config.height * 3];
 
         gpu.render(&mut frame, 0)
             .expect("GPU should generate a frame");
@@ -660,8 +706,22 @@ mod tests {
     }
 
     #[test]
+    fn low_resolution_mode_reduces_frame_and_sample_counts() {
+        let config = RenderConfig::low();
+        assert_eq!(config.width * config.height, WIDTH * HEIGHT / 4);
+        assert_eq!(config.points_per_frame, POINTS_PER_FRAME / 4);
+
+        let mut renderer = FlameRenderer::with_config(config);
+        let mut frame = vec![0; config.width * config.height * 3];
+        renderer.render(&mut frame, 0);
+
+        assert_eq!(frame.len(), LOW_WIDTH * LOW_HEIGHT * 3);
+        assert!(frame.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]));
+    }
+
+    #[test]
     fn renders_colored_flame_and_rotates_the_view() {
-        let mut renderer = FlameRenderer::new();
+        let mut renderer = FlameRenderer::with_config(RenderConfig::high());
         let mut first = vec![0; WIDTH * HEIGHT * 3];
         let mut next = vec![0; WIDTH * HEIGHT * 3];
         renderer.render(&mut first, 0);
@@ -730,7 +790,7 @@ mod tests {
 
     #[test]
     fn flythrough_keeps_visible_flame_on_screen() {
-        let mut renderer = FlameRenderer::new();
+        let mut renderer = FlameRenderer::with_config(RenderConfig::high());
         let mut frame = vec![0; WIDTH * HEIGHT * 3];
         for frame_number in (0..120).step_by(10) {
             renderer.render(&mut frame, frame_number);
