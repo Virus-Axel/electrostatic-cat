@@ -30,7 +30,8 @@ const AUDIO_SOURCE: &str = concat!(
     "0.012*sin(2*PI*330*t+0.4*sin(2*PI*0.081*t))",
     ":s=48000:c=stereo",
 );
-const AUDIO_FILTER: &str = "aecho=0.8:0.88:650|980:0.28|0.18";
+const AUDIO_FILTER: &str =
+    "aecho=0.8:0.88:650|980:0.28|0.18,loudnorm=I=-14:TP=-1.0:LRA=7,alimiter=limit=0.891:level=false";
 const FRAME_DURATION: Duration = Duration::from_nanos(1_000_000_000 / FRAME_RATE as u64);
 const TRANSFORMS: [Transform; 4] = [
     Transform {
@@ -619,6 +620,8 @@ mod tests {
         assert!(AUDIO_SOURCE.contains("55*t"));
         assert!(AUDIO_SOURCE.contains("329.63*t"));
         assert!(AUDIO_FILTER.starts_with("aecho="));
+        assert!(AUDIO_FILTER.contains("loudnorm=I=-14:TP=-1.0"));
+        assert!(AUDIO_FILTER.ends_with("alimiter=limit=0.891:level=false"));
     }
 
     #[test]

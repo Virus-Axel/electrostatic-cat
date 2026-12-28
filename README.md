@@ -20,7 +20,8 @@ help keep the close-up view continuously visible.
 
 - Rust and Cargo
 - FFmpeg installed and available as `ffmpeg` on `PATH`, built with `libx264`
-- FFmpeg `aevalsrc` and `aecho` filters for the default procedural soundtrack
+- FFmpeg `aevalsrc`, `aecho`, `loudnorm`, and `alimiter` filters for the default
+  procedural soundtrack
 - A Vulkan, Direct3D 12, Metal, or OpenGL-capable GPU for GPU rendering
 
 ## Stream
@@ -32,6 +33,7 @@ uses `wgpu` compute shaders for the flame iterations and projection, then reads
 generated samples back for density accumulation, tone mapping, and FFmpeg.
 By default, FFmpeg also mixes a generated stereo synth soundtrack into the
 stream: detuned bass and minor-key harmonics with slow modulation and echo.
+It is loudness-normalized to -14 LUFS and limited to -1 dBTP before encoding.
 Pass `--no-audio` to stream video only.
 
 ```sh
