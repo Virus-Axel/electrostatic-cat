@@ -16,8 +16,15 @@ const LOW_WIDTH: usize = 640;
 const LOW_HEIGHT: usize = 360;
 const LOW_POINTS_PER_FRAME: usize = 35_000;
 const TAU: f32 = std::f32::consts::TAU;
-const VISUAL_CHORD: &str = "if(eq(mod(floor(t/24),4),0),0,if(eq(mod(floor(t/24),4),1),3,if(eq(mod(floor(t/24),4),2),5,7)))";
-const ARPEGGIO_NOTE: &str = "if(eq(mod(floor(t*2),8),0),0,if(eq(mod(floor(t*2),8),1),3,if(eq(mod(floor(t*2),8),2),5,if(eq(mod(floor(t*2),8),3),7,if(eq(mod(floor(t*2),8),4),10,if(eq(mod(floor(t*2),8),5),12,if(eq(mod(floor(t*2),8),6),10,7)))))))";
+const VISUAL_VARIATION: &str = "mod(floor(t/24),9)";
+const VARIATION_ROOT: &str = "if(eq({VISUAL_VARIATION},0),0,if(eq({VISUAL_VARIATION},1),3,if(eq({VISUAL_VARIATION},2),5,if(eq({VISUAL_VARIATION},3),7,if(eq({VISUAL_VARIATION},4),2,if(eq({VISUAL_VARIATION},5),10,if(eq({VISUAL_VARIATION},6),4,if(eq({VISUAL_VARIATION},7),9,1))))))))";
+const MELODY_STEP: &str = "mod(floor(t*2)+{VISUAL_VARIATION},8)";
+const MELODY_INTERVAL: &str = "if(eq({MELODY_STEP},0),0,if(eq({MELODY_STEP},1),3,if(eq({MELODY_STEP},2),7,if(eq({MELODY_STEP},3),10,if(eq({MELODY_STEP},4),12,if(eq({MELODY_STEP},5),10,if(eq({MELODY_STEP},6),7,3)))))))";
+const NOTE_SEMITONES: &str = "(({VARIATION_ROOT})+({MELODY_INTERVAL}))";
+const KICK_SHAPE: &str = "(sin(2*PI*(48*t-2*mod(t*2,1)^2))*exp(-mod(t*2,1)*8))";
+const CLAP_SHAPE: &str = "((sin(2*PI*1800*t)+0.5*sin(2*PI*2700*t))*exp(-mod(t*2,1)*14))";
+const HAT_SHAPE: &str =
+    "((sin(2*PI*7900*t)+0.6*sin(2*PI*10300*t)+0.4*sin(2*PI*12700*t))*exp(-mod(t*4,1)*24))";
 const AUDIO_FILTER: &str =
     "acompressor=threshold=0.08:ratio=3:attack=15:release=250:makeup=2,aecho=0.8:0.88:420|710:0.30|0.20,loudnorm=I=-14:TP=-1.0:LRA=7,alimiter=limit=0.891:level=false";
 const FRAME_DURATION: Duration = Duration::from_nanos(1_000_000_000 / FRAME_RATE as u64);
@@ -72,28 +79,48 @@ struct RenderConfig {
 }
 
 fn audio_source() -> String {
+    let root = VARIATION_ROOT.replace("{VISUAL_VARIATION}", VISUAL_VARIATION);
+    let step = MELODY_STEP.replace("{VISUAL_VARIATION}", VISUAL_VARIATION);
+    let interval = MELODY_INTERVAL.replace("{MELODY_STEP}", &step);
+    let note = NOTE_SEMITONES
+        .replace("{VARIATION_ROOT}", &root)
+        .replace("{MELODY_INTERVAL}", &interval);
+    let kick = format!(
+        "0.28*{KICK_SHAPE}+0.11*if(gt(eq(mod({VISUAL_VARIATION},3),1)*eq(mod(floor(t*2),4),2)+eq(mod({VISUAL_VARIATION},3),2)*eq(mod(floor(t*2),4),3),0),{KICK_SHAPE},0)"
+    );
+    let clap = format!(
+        "0.14*if(gt(eq(mod(floor(t*2),4),3)+eq(mod(floor(t*2),4),1)*not(eq(mod({VISUAL_VARIATION},3),1)),0),{CLAP_SHAPE},0)"
+    );
+    let hat = format!(
+        "0.045*if(gt(eq(mod(floor(t*4),2),1)+eq(mod({VISUAL_VARIATION},3),2)*eq(mod(floor(t*4),4),0),0),{HAT_SHAPE},0)"
+    );
     format!(
         concat!(
             "aevalsrc=exprs='",
-            "0.16*sin(2*PI*55*pow(2,({VISUAL_CHORD})/12)*t+0.3*sin(2*PI*0.07*t))+",
-            "0.08*sin(2*PI*110*pow(2,({VISUAL_CHORD})/12)*t)+",
-            "0.055*sin(2*PI*164.81*pow(2,({VISUAL_CHORD})/12)*t+0.2*sin(2*PI*0.11*t))+",
-            "0.10*sin(2*PI*220*pow(2,(({VISUAL_CHORD})+({ARPEGGIO_NOTE}))/12)*t)*",
+            "{KICK}+{CLAP}+{HAT}+",
+            "0.11*sin(2*PI*55*pow(2,({VARIATION_ROOT})/12)*t+0.25*sin(2*PI*0.07*t))+",
+            "0.06*sin(2*PI*110*pow(2,({VARIATION_ROOT})/12)*t)+",
+            "0.045*sin(2*PI*164.81*pow(2,({VARIATION_ROOT})/12)*t+0.2*sin(2*PI*0.11*t))+",
+            "0.13*sin(2*PI*220*pow(2,({NOTE_SEMITONES})/12)*t)*",
             "pow(max(0,sin(PI*mod(t*2,1))),2)+",
-            "0.045*sin(2*PI*440*pow(2,(({VISUAL_CHORD})+({ARPEGGIO_NOTE}))/12)*t)*",
+            "0.055*sin(2*PI*440*pow(2,({NOTE_SEMITONES})/12)*t)*",
             "pow(max(0,sin(PI*mod(t*2,1))),3)",
             "|",
-            "0.16*sin(2*PI*55.15*pow(2,({VISUAL_CHORD})/12)*t+0.3*sin(2*PI*0.071*t))+",
-            "0.08*sin(2*PI*110.2*pow(2,({VISUAL_CHORD})/12)*t)+",
-            "0.055*sin(2*PI*164.9*pow(2,({VISUAL_CHORD})/12)*t+0.2*sin(2*PI*0.109*t))+",
-            "0.10*sin(2*PI*220.3*pow(2,(({VISUAL_CHORD})+({ARPEGGIO_NOTE}))/12)*t+0.1)*",
+            "{KICK}+{CLAP}+{HAT}+",
+            "0.11*sin(2*PI*55.15*pow(2,({VARIATION_ROOT})/12)*t+0.25*sin(2*PI*0.071*t))+",
+            "0.06*sin(2*PI*110.2*pow(2,({VARIATION_ROOT})/12)*t)+",
+            "0.045*sin(2*PI*164.9*pow(2,({VARIATION_ROOT})/12)*t+0.2*sin(2*PI*0.109*t))+",
+            "0.13*sin(2*PI*220.3*pow(2,({NOTE_SEMITONES})/12)*t+0.1)*",
             "pow(max(0,sin(PI*mod(t*2+0.08,1))),2)+",
-            "0.045*sin(2*PI*440.7*pow(2,(({VISUAL_CHORD})+({ARPEGGIO_NOTE}))/12)*t)*",
+            "0.055*sin(2*PI*440.7*pow(2,({NOTE_SEMITONES})/12)*t)*",
             "pow(max(0,sin(PI*mod(t*2+0.08,1))),3)",
             "':s=48000:c=stereo"
         ),
-        VISUAL_CHORD = VISUAL_CHORD,
-        ARPEGGIO_NOTE = ARPEGGIO_NOTE
+        KICK = kick,
+        CLAP = clap,
+        HAT = hat,
+        VARIATION_ROOT = root,
+        NOTE_SEMITONES = note
     )
 }
 
@@ -675,8 +702,11 @@ mod tests {
         let source = audio_source();
         assert!(source.starts_with("aevalsrc=exprs='"));
         assert!(source.ends_with(":s=48000:c=stereo"));
-        assert!(source.contains("floor(t/24)"));
+        assert!(source.contains("mod(floor(t/24),9)"));
         assert!(source.contains("floor(t*2)"));
+        assert!(source.contains("0.28*"));
+        assert!(source.contains("0.14*if(gt(eq(mod(floor(t*2),4),3)"));
+        assert!(source.contains("0.045*if(gt(eq(mod(floor(t*4),2),1)"));
         assert!(source.contains("pow(max(0,sin(PI*mod(t*2,1))),2)"));
         assert!(AUDIO_FILTER.starts_with("acompressor="));
         assert!(AUDIO_FILTER.contains("loudnorm=I=-14:TP=-1.0"));
