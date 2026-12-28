@@ -4,6 +4,10 @@ use std::process::{Child, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+mod gpu;
+
+use gpu::GpuRenderer;
+
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 720;
 const FRAME_RATE: u32 = 30;
@@ -123,6 +127,29 @@ struct FlameRenderer {
     density: Vec<[f32; 4]>,
 }
 
+enum RendererMode {
+    Auto,
+    Cpu,
+    Gpu,
+}
+
+enum VideoRenderer {
+    Cpu(FlameRenderer),
+    Gpu(GpuRenderer),
+}
+
+impl VideoRenderer {
+    fn render(&mut self, frame: &mut [u8], frame_number: u32) -> Result<(), String> {
+        match self {
+            Self::Cpu(renderer) => {
+                renderer.render(frame, frame_number);
+                Ok(())
+            }
+            Self::Gpu(renderer) => renderer.render(frame, frame_number),
+        }
+    }
+}
+
 impl FlameRenderer {
     fn new() -> Self {
         Self {
@@ -134,12 +161,7 @@ impl FlameRenderer {
     }
 
     fn render(&mut self, frame: &mut [u8], frame_number: u32) {
-        for pixel in &mut self.density {
-            for channel in pixel {
-                *channel *= 0.985;
-            }
-        }
-
+        self.begin_frame();
         let time = frame_number as f32 / FRAME_RATE as f32;
         let camera = camera_at(time);
 
@@ -210,7 +232,40 @@ impl FlameRenderer {
             let screen_y = (HEIGHT as f32 * 0.5 - dot(relative, camera.up) * perspective) as isize;
             self.accumulate(screen_x, screen_y);
         }
+        self.finish_frame(frame);
+    }
 
+    fn begin_frame(&mut self) {
+        for pixel in &mut self.density {
+            for channel in pixel {
+                *channel *= 0.985;
+            }
+        }
+    }
+
+    fn render_gpu_points(&mut self, frame: &mut [u8], points: &[u8]) {
+        self.begin_frame();
+        for point in points.as_chunks::<32>().0 {
+            let read = |offset| {
+                f32::from_le_bytes(
+                    point[offset..offset + 4]
+                        .try_into()
+                        .expect("four-byte float"),
+                )
+            };
+            if read(20) < 0.5 {
+                continue;
+            }
+            self.accumulate_color(
+                read(0) as isize,
+                read(4) as isize,
+                [read(8), read(12), read(16)],
+            );
+        }
+        self.finish_frame(frame);
+    }
+
+    fn finish_frame(&self, frame: &mut [u8]) {
         let max_density = self
             .density
             .iter()
@@ -224,12 +279,15 @@ impl FlameRenderer {
     }
 
     fn accumulate(&mut self, x: isize, y: isize) {
+        self.accumulate_color(x, y, self.color);
+    }
+
+    fn accumulate_color(&mut self, x: isize, y: isize, color: [f32; 3]) {
         if x < 0 || y < 0 || x >= WIDTH as isize - 1 || y >= HEIGHT as isize - 1 {
             return;
         }
 
         let index = y as usize * WIDTH + x as usize;
-        let color = self.color;
         for (offset, weight) in [
             (0, 0.5625),
             (1, 0.1875),
@@ -397,16 +455,53 @@ fn main() {
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut destination = None;
+    let mut renderer_mode = RendererMode::Auto;
     let mut args = env::args().skip(1);
-    let Some(destination) = args.next() else {
-        return Err("usage: electrostatic-cat <rtmp[s]://destination/stream-key>".into());
+    while let Some(argument) = args.next() {
+        if argument == "--renderer" {
+            renderer_mode = match args.next().as_deref() {
+                Some("auto") => RendererMode::Auto,
+                Some("cpu") => RendererMode::Cpu,
+                Some("gpu") => RendererMode::Gpu,
+                _ => return Err("renderer must be one of: auto, cpu, gpu".into()),
+            };
+        } else if argument.starts_with("rtmp://") || argument.starts_with("rtmps://") {
+            if destination.replace(argument).is_some() {
+                return Err("expected exactly one RTMP destination URL".into());
+            }
+        } else {
+            return Err(
+                "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu]"
+                    .into(),
+            );
+        }
+    }
+    let destination = destination.ok_or(
+        "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu]",
+    )?;
+
+    let mut renderer = match renderer_mode {
+        RendererMode::Cpu => {
+            eprintln!("Using CPU renderer");
+            VideoRenderer::Cpu(FlameRenderer::new())
+        }
+        RendererMode::Gpu => {
+            let renderer = GpuRenderer::new(false).map_err(io::Error::other)?;
+            eprintln!("Using GPU renderer");
+            VideoRenderer::Gpu(renderer)
+        }
+        RendererMode::Auto => match GpuRenderer::new(true) {
+            Ok(renderer) => {
+                eprintln!("Using GPU renderer");
+                VideoRenderer::Gpu(renderer)
+            }
+            Err(error) => {
+                eprintln!("GPU unavailable ({error}); falling back to CPU renderer");
+                VideoRenderer::Cpu(FlameRenderer::new())
+            }
+        },
     };
-    if args.next().is_some() {
-        return Err("expected exactly one RTMP destination URL".into());
-    }
-    if !(destination.starts_with("rtmp://") || destination.starts_with("rtmps://")) {
-        return Err("destination must use the rtmp:// or rtmps:// scheme".into());
-    }
 
     let mut ffmpeg = Command::new("ffmpeg")
         .args([
@@ -440,18 +535,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .stderr(Stdio::inherit())
         .spawn()?;
 
-    let result = send_video(&mut ffmpeg);
+    let result = send_video(&mut ffmpeg, &mut renderer);
     if let Err(error) = result {
         let status = ffmpeg.wait()?;
         if !status.success() {
             return Err(format!("ffmpeg exited with {status}: {error}").into());
         }
-        return Err(error.into());
+        return Err(error);
     }
     Ok(())
 }
 
-fn send_video(ffmpeg: &mut Child) -> io::Result<()> {
+fn send_video(
+    ffmpeg: &mut Child,
+    renderer: &mut VideoRenderer,
+) -> Result<(), Box<dyn std::error::Error>> {
     let stdin = ffmpeg
         .stdin
         .take()
@@ -459,11 +557,12 @@ fn send_video(ffmpeg: &mut Child) -> io::Result<()> {
     let mut input = BufWriter::new(stdin);
     let mut frame_number = 0u32;
     let mut frame = vec![0; WIDTH * HEIGHT * 3];
-    let mut renderer = FlameRenderer::new();
 
     loop {
         let frame_start = Instant::now();
-        renderer.render(&mut frame, frame_number);
+        renderer
+            .render(&mut frame, frame_number)
+            .map_err(io::Error::other)?;
         input.write_all(&frame)?;
         input.flush()?;
         frame_number = frame_number.wrapping_add(1);
@@ -471,7 +570,8 @@ fn send_video(ffmpeg: &mut Child) -> io::Result<()> {
         if let Some(status) = ffmpeg.try_wait()? {
             return Err(io::Error::other(format!(
                 "ffmpeg exited before the stream ended with {status}"
-            )));
+            ))
+            .into());
         }
 
         thread::sleep(FRAME_DURATION.saturating_sub(frame_start.elapsed()));
@@ -481,6 +581,41 @@ fn send_video(ffmpeg: &mut Child) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gpu_compute_shader_parses_and_validates() {
+        let shader = naga::front::wgsl::parse_str(include_str!("flame.wgsl"))
+            .unwrap_or_else(|error| panic!("{error}"));
+        naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        )
+        .validate(&shader)
+        .expect("GPU compute shader should validate");
+    }
+
+    #[test]
+    fn gpu_renderer_produces_a_visible_frame_when_an_adapter_is_available() {
+        let mut gpu = match GpuRenderer::new(false) {
+            Ok(gpu) => gpu,
+            Err(error) => {
+                eprintln!("skipping GPU render test: {error}");
+                return;
+            }
+        };
+        let mut frame = vec![0; WIDTH * HEIGHT * 3];
+
+        gpu.render(&mut frame, 0)
+            .expect("GPU should generate a frame");
+        let lit_pixels = frame
+            .chunks_exact(3)
+            .filter(|pixel| **pixel != [0, 0, 0])
+            .count();
+        assert!(
+            lit_pixels > 500,
+            "GPU rendered only {lit_pixels} lit pixels"
+        );
+    }
 
     #[test]
     fn renders_colored_flame_and_rotates_the_view() {

@@ -4,3 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+pollster = "0.4.0"
+wgpu = { version = "27.0.1", default-features = false, features = ["std", "parking_lot", "dx12", "metal", "vulkan", "gles", "wgsl"] }
+
+[dev-dependencies]
+naga = { version = "27.0.3", features = ["wgsl-in"] }

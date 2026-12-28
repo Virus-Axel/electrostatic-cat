@@ -1,8 +1,8 @@
 # electrostatic-cat
 
-A CPU 3D fractal-flame streaming prototype. It iterates a set of weighted
-affine maps and nonlinear variations, accumulates point density and color,
-then slowly rotates the projected flame. The affine maps, variation blend,
+A 3D fractal-flame streaming prototype. It iterates a set of weighted affine
+maps and nonlinear variations, accumulates point density and color, then
+slowly rotates the projected flame. The affine maps, variation blend,
 nonlinear parameters, and palette all drift smoothly over time so the flame
 continually evolves without abruptly changing to a new random image. FFmpeg
 sends the animated result to an RTMP or RTMPS destination.
@@ -20,17 +20,21 @@ help keep the close-up view continuously visible.
 
 - Rust and Cargo
 - FFmpeg installed and available as `ffmpeg` on `PATH`, built with `libx264`
+- A Vulkan, Direct3D 12, Metal, or OpenGL-capable GPU for GPU rendering
 
 ## Stream
 
-Pass the destination URL as the sole argument. For Twitch, use the server URL
-and stream key from your Twitch streaming settings:
+Pass the destination URL as the argument. The default `auto` renderer uses a
+compatible GPU when available and otherwise falls back to CPU. Select a
+renderer explicitly with `--renderer gpu` or `--renderer cpu`. The GPU backend
+uses `wgpu` compute shaders for the flame iterations and projection, then reads
+generated samples back for density accumulation, tone mapping, and FFmpeg.
 
 ```sh
-cargo run --release -- rtmp://live.twitch.tv/app/YOUR_STREAM_KEY
+cargo run --release -- --renderer gpu rtmp://live.twitch.tv/app/YOUR_STREAM_KEY
 ```
 
 For a secure/custom RTMP endpoint, pass its `rtmps://` or `rtmp://` URL instead.
 The stream is 1280x720 at 30 fps, encoded as H.264 in an FLV container. The
-renderer currently computes 140,000 flame iterations per frame on the CPU; run
-with `--release` for streaming. Stop it with Ctrl-C.
+renderer processes 140,000 samples per frame; the GPU backend iterates each
+sample 40 times. Run with `--release` for streaming. Stop it with Ctrl-C.
