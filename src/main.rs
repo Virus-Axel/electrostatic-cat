@@ -16,25 +16,10 @@ const LOW_WIDTH: usize = 640;
 const LOW_HEIGHT: usize = 360;
 const LOW_POINTS_PER_FRAME: usize = 35_000;
 const TAU: f32 = std::f32::consts::TAU;
-const AUDIO_SOURCE: &str = concat!(
-    "aevalsrc=exprs=",
-    "0.10*sin(2*PI*55*t+0.7*sin(2*PI*0.07*t))+",
-    "0.055*sin(2*PI*82.41*t+0.5*sin(2*PI*0.09*t))+",
-    "0.035*sin(2*PI*110*t+1.1*sin(2*PI*0.05*t))+",
-    "0.025*sin(2*PI*164.81*t+0.8*sin(2*PI*0.04*t))+",
-    "0.018*sin(2*PI*220*t+0.6*sin(2*PI*0.06*t))+",
-    "0.012*sin(2*PI*329.63*t+0.4*sin(2*PI*0.08*t))",
-    "|",
-    "0.10*sin(2*PI*55.15*t+0.7*sin(2*PI*0.071*t))+",
-    "0.055*sin(2*PI*82.55*t+0.5*sin(2*PI*0.091*t))+",
-    "0.035*sin(2*PI*110.2*t+1.1*sin(2*PI*0.051*t))+",
-    "0.025*sin(2*PI*164.9*t+0.8*sin(2*PI*0.041*t))+",
-    "0.018*sin(2*PI*220.3*t+0.6*sin(2*PI*0.061*t))+",
-    "0.012*sin(2*PI*330*t+0.4*sin(2*PI*0.081*t))",
-    ":s=48000:c=stereo",
-);
+const VISUAL_CHORD: &str = "if(eq(mod(floor(t/24),4),0),0,if(eq(mod(floor(t/24),4),1),3,if(eq(mod(floor(t/24),4),2),5,7)))";
+const ARPEGGIO_NOTE: &str = "if(eq(mod(floor(t*2),8),0),0,if(eq(mod(floor(t*2),8),1),3,if(eq(mod(floor(t*2),8),2),5,if(eq(mod(floor(t*2),8),3),7,if(eq(mod(floor(t*2),8),4),10,if(eq(mod(floor(t*2),8),5),12,if(eq(mod(floor(t*2),8),6),10,7)))))))";
 const AUDIO_FILTER: &str =
-    "aecho=0.8:0.88:650|980:0.28|0.18,loudnorm=I=-14:TP=-1.0:LRA=7,alimiter=limit=0.891:level=false";
+    "acompressor=threshold=0.08:ratio=3:attack=15:release=250:makeup=2,aecho=0.8:0.88:420|710:0.30|0.20,loudnorm=I=-14:TP=-1.0:LRA=7,alimiter=limit=0.891:level=false";
 const FRAME_DURATION: Duration = Duration::from_nanos(1_000_000_000 / FRAME_RATE as u64);
 const TRANSFORMS: [Transform; 4] = [
     Transform {
@@ -84,6 +69,32 @@ struct RenderConfig {
     width: usize,
     height: usize,
     points_per_frame: usize,
+}
+
+fn audio_source() -> String {
+    format!(
+        concat!(
+            "aevalsrc=exprs='",
+            "0.16*sin(2*PI*55*pow(2,({VISUAL_CHORD})/12)*t+0.3*sin(2*PI*0.07*t))+",
+            "0.08*sin(2*PI*110*pow(2,({VISUAL_CHORD})/12)*t)+",
+            "0.055*sin(2*PI*164.81*pow(2,({VISUAL_CHORD})/12)*t+0.2*sin(2*PI*0.11*t))+",
+            "0.10*sin(2*PI*220*pow(2,(({VISUAL_CHORD})+({ARPEGGIO_NOTE}))/12)*t)*",
+            "pow(max(0,sin(PI*mod(t*2,1))),2)+",
+            "0.045*sin(2*PI*440*pow(2,(({VISUAL_CHORD})+({ARPEGGIO_NOTE}))/12)*t)*",
+            "pow(max(0,sin(PI*mod(t*2,1))),3)",
+            "|",
+            "0.16*sin(2*PI*55.15*pow(2,({VISUAL_CHORD})/12)*t+0.3*sin(2*PI*0.071*t))+",
+            "0.08*sin(2*PI*110.2*pow(2,({VISUAL_CHORD})/12)*t)+",
+            "0.055*sin(2*PI*164.9*pow(2,({VISUAL_CHORD})/12)*t+0.2*sin(2*PI*0.109*t))+",
+            "0.10*sin(2*PI*220.3*pow(2,(({VISUAL_CHORD})+({ARPEGGIO_NOTE}))/12)*t+0.1)*",
+            "pow(max(0,sin(PI*mod(t*2+0.08,1))),2)+",
+            "0.045*sin(2*PI*440.7*pow(2,(({VISUAL_CHORD})+({ARPEGGIO_NOTE}))/12)*t)*",
+            "pow(max(0,sin(PI*mod(t*2+0.08,1))),3)",
+            "':s=48000:c=stereo"
+        ),
+        VISUAL_CHORD = VISUAL_CHORD,
+        ARPEGGIO_NOTE = ARPEGGIO_NOTE
+    )
 }
 
 impl RenderConfig {
@@ -587,7 +598,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "-",
     ]);
     if audio_enabled {
-        ffmpeg_command.args(["-re", "-f", "lavfi", "-i", AUDIO_SOURCE]);
+        let source = audio_source();
+        ffmpeg_command.args(["-re", "-f", "lavfi", "-i", &source]);
         ffmpeg_command.args(["-map", "0:v:0", "-map", "1:a:0", "-af", AUDIO_FILTER]);
         ffmpeg_command.args(["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]);
     } else {
@@ -660,13 +672,47 @@ mod tests {
 
     #[test]
     fn space_audio_is_stereo_and_uses_spacious_echo() {
-        assert!(AUDIO_SOURCE.starts_with("aevalsrc=exprs="));
-        assert!(AUDIO_SOURCE.ends_with(":s=48000:c=stereo"));
-        assert!(AUDIO_SOURCE.contains("55*t"));
-        assert!(AUDIO_SOURCE.contains("329.63*t"));
-        assert!(AUDIO_FILTER.starts_with("aecho="));
+        let source = audio_source();
+        assert!(source.starts_with("aevalsrc=exprs='"));
+        assert!(source.ends_with(":s=48000:c=stereo"));
+        assert!(source.contains("floor(t/24)"));
+        assert!(source.contains("floor(t*2)"));
+        assert!(source.contains("pow(max(0,sin(PI*mod(t*2,1))),2)"));
+        assert!(AUDIO_FILTER.starts_with("acompressor="));
         assert!(AUDIO_FILTER.contains("loudnorm=I=-14:TP=-1.0"));
         assert!(AUDIO_FILTER.ends_with("alimiter=limit=0.891:level=false"));
+    }
+
+    #[test]
+    fn ffmpeg_can_render_the_procedural_audio_chain() {
+        if Command::new("ffmpeg").arg("-version").output().is_err() {
+            eprintln!("skipping FFmpeg audio test: ffmpeg is unavailable");
+            return;
+        }
+        let output = Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &audio_source(),
+                "-af",
+                AUDIO_FILTER,
+                "-t",
+                "1",
+                "-f",
+                "null",
+                "-",
+            ])
+            .output()
+            .expect("ffmpeg should start");
+        assert!(
+            output.status.success(),
+            "ffmpeg rejected audio chain: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     #[test]
