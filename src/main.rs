@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 const WIDTH: usize = 1280;
 const HEIGHT: usize = 720;
 const FRAME_RATE: u32 = 30;
-const POINTS_PER_FRAME: usize = 80_000;
+const POINTS_PER_FRAME: usize = 140_000;
 const TAU: f32 = std::f32::consts::TAU;
 const FRAME_DURATION: Duration = Duration::from_nanos(1_000_000_000 / FRAME_RATE as u64);
 const TRANSFORMS: [Transform; 4] = [
@@ -77,6 +77,13 @@ struct Transform {
     color: [f32; 3],
 }
 
+struct Camera {
+    position: [f32; 3],
+    right: [f32; 3],
+    up: [f32; 3],
+    forward: [f32; 3],
+}
+
 struct FlameRenderer {
     orbit: [f32; 3],
     color: [f32; 3],
@@ -97,14 +104,12 @@ impl FlameRenderer {
     fn render(&mut self, frame: &mut [u8], frame_number: u32) {
         for pixel in &mut self.density {
             for channel in pixel {
-                *channel *= 0.94;
+                *channel *= 0.985;
             }
         }
 
         let time = frame_number as f32 / FRAME_RATE as f32;
-        let angle = time * 0.054;
-        let (sin_yaw, cos_yaw) = angle.sin_cos();
-        let (sin_pitch, cos_pitch) = 0.28f32.sin_cos();
+        let camera = camera_at(time);
 
         for _ in 0..POINTS_PER_FRAME {
             let choice = self.next_random() % 100;
@@ -158,14 +163,15 @@ impl FlameRenderer {
                 *channel = *channel * 0.82 + target * palette_wave * 0.18;
             }
 
-            let [x, y, z] = self.orbit;
-            let rotated_x = x * cos_yaw + z * sin_yaw;
-            let rotated_z = -x * sin_yaw + z * cos_yaw;
-            let rotated_y = y * cos_pitch - rotated_z * sin_pitch;
-            let depth = y * sin_pitch + rotated_z * cos_pitch;
-            let perspective = 780.0 / (3.2 - depth);
-            let screen_x = (WIDTH as f32 * 0.5 + rotated_x * perspective) as isize;
-            let screen_y = (HEIGHT as f32 * 0.5 - rotated_y * perspective) as isize;
+            let relative = subtract(self.orbit, camera.position);
+            let depth = dot(relative, camera.forward);
+            if depth <= 0.24 {
+                continue;
+            }
+            let perspective = WIDTH as f32 * 0.46 / depth;
+            let screen_x =
+                (WIDTH as f32 * 0.5 + dot(relative, camera.right) * perspective) as isize;
+            let screen_y = (HEIGHT as f32 * 0.5 - dot(relative, camera.up) * perspective) as isize;
             self.accumulate(screen_x, screen_y);
         }
 
@@ -212,6 +218,55 @@ impl FlameRenderer {
         self.rng = value;
         value
     }
+}
+
+fn camera_at(time: f32) -> Camera {
+    let position = [
+        0.4 * (time * 0.17).sin(),
+        0.27 * (time * 0.13 + 1.2).sin(),
+        0.4 * (time * 0.15).cos(),
+    ];
+    let yaw = (-position[0]).atan2(-position[2]) + time * 0.08 + 0.3 * (time * 0.09).sin();
+    let horizontal_distance = (position[0] * position[0] + position[2] * position[2]).sqrt();
+    let pitch = (-position[1]).atan2(horizontal_distance) + 0.17 * (time * 0.19 + 0.6).sin();
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
+    let (sin_pitch, cos_pitch) = pitch.sin_cos();
+    let forward = [sin_yaw * cos_pitch, sin_pitch, cos_yaw * cos_pitch];
+    let right = [cos_yaw, 0.0, -sin_yaw];
+    let up = cross(forward, right);
+    let roll = 0.78 * (time * 0.23).sin();
+    let (sin_roll, cos_roll) = roll.sin_cos();
+
+    Camera {
+        position,
+        right: add(scale(right, cos_roll), scale(up, sin_roll)),
+        up: subtract(scale(up, cos_roll), scale(right, sin_roll)),
+        forward,
+    }
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn add(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+
+fn subtract(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn scale(vector: [f32; 3], amount: f32) -> [f32; 3] {
+    [vector[0] * amount, vector[1] * amount, vector[2] * amount]
 }
 
 fn apply_variation(variation: Variation, point: [f32; 3], phase: f32) -> [f32; 3] {
@@ -358,6 +413,40 @@ mod tests {
             let evolved = apply_variation(variation, point, 1.7);
             assert_ne!(initial, evolved);
             assert!(evolved.into_iter().all(f32::is_finite));
+        }
+    }
+
+    #[test]
+    fn camera_moves_inside_the_flame_and_keeps_a_valid_view_basis() {
+        let first = camera_at(0.0);
+        let later = camera_at(12.0);
+
+        assert_ne!(first.position, later.position);
+        assert_ne!(first.forward, later.forward);
+        assert!(first.position.into_iter().all(|axis| axis.abs() < 0.7));
+        for camera in [first, later] {
+            assert!((dot(camera.forward, camera.forward) - 1.0).abs() < 0.001);
+            assert!((dot(camera.right, camera.right) - 1.0).abs() < 0.001);
+            assert!((dot(camera.up, camera.up) - 1.0).abs() < 0.001);
+            assert!(dot(camera.forward, camera.right).abs() < 0.001);
+            assert!(dot(camera.forward, camera.up).abs() < 0.001);
+        }
+    }
+
+    #[test]
+    fn flythrough_keeps_visible_flame_on_screen() {
+        let mut renderer = FlameRenderer::new();
+        let mut frame = vec![0; WIDTH * HEIGHT * 3];
+        for frame_number in (0..120).step_by(10) {
+            renderer.render(&mut frame, frame_number);
+            let lit_pixels = frame
+                .chunks_exact(3)
+                .filter(|pixel| **pixel != [0, 0, 0])
+                .count();
+            assert!(
+                lit_pixels > 500,
+                "frame {frame_number} only had {lit_pixels} lit pixels"
+            );
         }
     }
 }
