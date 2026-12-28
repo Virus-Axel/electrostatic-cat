@@ -58,14 +58,46 @@ enum Variation {
     Swirl,
     Spherical,
     Sinusoidal,
+    Horseshoe,
+    Polar,
+    Disc,
+    Heart,
+    Popcorn,
+    Julia,
 }
+
+const VARIATIONS: [Variation; 9] = [
+    Variation::Swirl,
+    Variation::Spherical,
+    Variation::Sinusoidal,
+    Variation::Horseshoe,
+    Variation::Polar,
+    Variation::Disc,
+    Variation::Heart,
+    Variation::Popcorn,
+    Variation::Julia,
+];
 
 impl Variation {
     fn next(self) -> Self {
+        Self::at(self.index() + 1)
+    }
+
+    fn at(index: usize) -> Self {
+        VARIATIONS[index % VARIATIONS.len()]
+    }
+
+    fn index(self) -> usize {
         match self {
-            Self::Swirl => Self::Spherical,
-            Self::Spherical => Self::Sinusoidal,
-            Self::Sinusoidal => Self::Swirl,
+            Self::Swirl => 0,
+            Self::Spherical => 1,
+            Self::Sinusoidal => 2,
+            Self::Horseshoe => 3,
+            Self::Polar => 4,
+            Self::Disc => 5,
+            Self::Heart => 6,
+            Self::Popcorn => 7,
+            Self::Julia => 8,
         }
     }
 }
@@ -112,7 +144,8 @@ impl FlameRenderer {
         let camera = camera_at(time);
 
         for _ in 0..POINTS_PER_FRAME {
-            let choice = self.next_random() % 100;
+            let random = self.next_random();
+            let choice = random % 100;
             let transform_index = match choice {
                 0..=33 => 0,
                 34..=67 => 1,
@@ -141,9 +174,12 @@ impl FlameRenderer {
                 q[2] * (1.0 + 0.12 * cos_phase) + 0.08 * (phase * 0.47).sin(),
             ];
 
-            let morph = 0.5 - 0.5 * (TAU * time / 28.0 + transform_index as f32 * 1.37).cos();
-            let from = apply_variation(transform.variation, q, phase);
-            let to = apply_variation(transform.variation.next(), q, phase + 0.8);
+            let variation_cycle = time / 24.0 + transform_index as f32 * 0.71;
+            let variation_step = variation_cycle.floor() as usize;
+            let morph = 0.5 - 0.5 * (TAU * variation_cycle.fract()).cos();
+            let from_variation = Variation::at(transform.variation.index() + variation_step);
+            let from = apply_variation(from_variation, q, phase, random);
+            let to = apply_variation(from_variation.next(), q, phase + 0.8, random);
             let varied = [
                 from[0] * (1.0 - morph) + to[0] * morph,
                 from[1] * (1.0 - morph) + to[1] * morph,
@@ -175,17 +211,15 @@ impl FlameRenderer {
             self.accumulate(screen_x, screen_y);
         }
 
+        let max_density = self
+            .density
+            .iter()
+            .map(|pixel| pixel[3])
+            .fold(0.0f32, f32::max);
+        let max_log_density = (1.0 + max_density * 2.0).ln().max(f32::EPSILON);
         for (index, pixel) in self.density.iter().enumerate() {
-            let amount = pixel[3];
-            let brightness = (amount / (amount + 0.28)).sqrt();
             let offset = index * 3;
-            if amount > 0.0001 {
-                frame[offset] = (pixel[0] / amount * brightness * 255.0).min(255.0) as u8;
-                frame[offset + 1] = (pixel[1] / amount * brightness * 255.0).min(255.0) as u8;
-                frame[offset + 2] = (pixel[2] / amount * brightness * 255.0).min(255.0) as u8;
-            } else {
-                frame[offset..offset + 3].fill(0);
-            }
+            frame[offset..offset + 3].copy_from_slice(&tone_map_density(*pixel, max_log_density));
         }
     }
 
@@ -269,7 +303,25 @@ fn scale(vector: [f32; 3], amount: f32) -> [f32; 3] {
     [vector[0] * amount, vector[1] * amount, vector[2] * amount]
 }
 
-fn apply_variation(variation: Variation, point: [f32; 3], phase: f32) -> [f32; 3] {
+fn tone_map_density(pixel: [f32; 4], max_log_density: f32) -> [u8; 3] {
+    let amount = pixel[3];
+    if amount <= 0.0001 {
+        return [0; 3];
+    }
+
+    let log_density = (1.0 + amount * 2.0).ln();
+    let brightness = (log_density / max_log_density).clamp(0.0, 1.0).powf(0.58);
+    let white_hot = ((brightness - 0.76) * 0.8).clamp(0.0, 0.35);
+    let mut color = [0; 3];
+    for channel in 0..3 {
+        let average = pixel[channel] / amount;
+        let gamma_corrected = average * (1.0 - white_hot) + white_hot;
+        color[channel] = (gamma_corrected * brightness * 255.0).min(255.0) as u8;
+    }
+    color
+}
+
+fn apply_variation(variation: Variation, point: [f32; 3], phase: f32, random: u32) -> [f32; 3] {
     let [x, y, z] = point;
     match variation {
         Variation::Swirl => {
@@ -289,6 +341,49 @@ fn apply_variation(variation: Variation, point: [f32; 3], phase: f32) -> [f32; 3
                 (x * frequency + 0.2 * phase.sin()).sin(),
                 (y * frequency + 0.2 * phase.cos()).sin(),
                 (z * frequency + 0.2 * phase.sin()).sin(),
+            ]
+        }
+        Variation::Horseshoe => {
+            let radius = (x * x + y * y).sqrt().max(0.0001);
+            [(x - y) * (x + y) / radius, 2.0 * x * y / radius, z]
+        }
+        Variation::Polar => {
+            let radius = (x * x + y * y).sqrt();
+            [y.atan2(x) / std::f32::consts::PI, radius - 1.0, z]
+        }
+        Variation::Disc => {
+            let radius = (x * x + y * y).sqrt();
+            let angle = y.atan2(x) / std::f32::consts::PI;
+            let disc_angle = std::f32::consts::PI * radius;
+            [angle * disc_angle.sin(), angle * disc_angle.cos(), z]
+        }
+        Variation::Heart => {
+            let radius = (x * x + y * y).sqrt();
+            let angle = y.atan2(x);
+            [
+                radius * (angle * radius).sin(),
+                -radius * (angle * radius).cos(),
+                z,
+            ]
+        }
+        Variation::Popcorn => {
+            let frequency = 2.0 + 0.2 * phase.sin();
+            [
+                x + 0.24 * (frequency * y).sin(),
+                y + 0.24 * (frequency * x).sin(),
+                z + 0.18 * (frequency * (x - y)).sin(),
+            ]
+        }
+        Variation::Julia => {
+            let radius = (x * x + y * y).sqrt().sqrt();
+            let mut angle = 0.5 * y.atan2(x);
+            if random & 1 == 0 {
+                angle += std::f32::consts::PI;
+            }
+            [
+                radius * angle.cos(),
+                radius * angle.sin(),
+                z.signum() * z.abs().sqrt(),
             ]
         }
     }
@@ -404,16 +499,39 @@ mod tests {
     #[test]
     fn nonlinear_variations_evolve_without_unbounded_values() {
         let point = [0.3, -0.2, 0.4];
-        for variation in [
-            Variation::Swirl,
-            Variation::Spherical,
-            Variation::Sinusoidal,
-        ] {
-            let initial = apply_variation(variation, point, 0.0);
-            let evolved = apply_variation(variation, point, 1.7);
-            assert_ne!(initial, evolved);
+        let variations = VARIATIONS;
+        let mut outputs = Vec::new();
+        for variation in variations {
+            let initial = apply_variation(variation, point, 0.0, 1);
+            let evolved = apply_variation(variation, point, 1.7, 1);
+            assert!(initial.into_iter().all(f32::is_finite));
             assert!(evolved.into_iter().all(f32::is_finite));
+            outputs.push(initial);
         }
+        outputs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        outputs.dedup();
+        assert_eq!(outputs.len(), variations.len());
+        assert_ne!(
+            apply_variation(Variation::Julia, point, 0.0, 0),
+            apply_variation(Variation::Julia, point, 0.0, 1)
+        );
+
+        let mut variation = Variation::Swirl;
+        for _ in 0..variations.len() {
+            variation = variation.next();
+        }
+        assert!(matches!(variation, Variation::Swirl));
+    }
+
+    #[test]
+    fn density_tone_mapping_reveals_fine_detail_and_keeps_hotspots_bright() {
+        let max_log_density = (1.0_f32 + 8.0).ln();
+        let faint = tone_map_density([0.0002, 0.0001, 0.0001, 0.0002], max_log_density);
+        let bright = tone_map_density([1.0, 0.8, 0.4, 2.0], max_log_density);
+
+        assert!(faint.iter().any(|channel| *channel > 0));
+        assert!(bright[0] > faint[0]);
+        assert!(bright[0] > bright[2]);
     }
 
     #[test]

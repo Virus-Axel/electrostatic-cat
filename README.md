@@ -7,6 +7,10 @@ nonlinear parameters, and palette all drift smoothly over time so the flame
 continually evolves without abruptly changing to a new random image. FFmpeg
 sends the animated result to an RTMP or RTMPS destination.
 
+The flame cycles through swirl, spherical, sinusoidal, horseshoe, polar, disc,
+heart, popcorn, and Julia variations. Log-density tone mapping, gamma lift, and
+white-hot highlights bring out faint filaments while preserving bright cores.
+
 The camera now flies through the flame on a looping path, with changing
 heading, pitch, and roll for an immersive moving viewpoint. The path keeps the
 camera aimed toward the flame, and increased sampling plus slower density decay
