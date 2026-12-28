@@ -7,6 +7,11 @@ nonlinear parameters, and palette all drift smoothly over time so the flame
 continually evolves without abruptly changing to a new random image. FFmpeg
 sends the animated result to an RTMP or RTMPS destination.
 
+The camera now flies through the flame on a looping path, with changing
+heading, pitch, and roll for an immersive moving viewpoint. The path keeps the
+camera aimed toward the flame, and increased sampling plus slower density decay
+help keep the close-up view continuously visible.
+
 ## Requirements
 
 - Rust and Cargo
@@ -23,5 +28,5 @@ cargo run --release -- rtmp://live.twitch.tv/app/YOUR_STREAM_KEY
 
 For a secure/custom RTMP endpoint, pass its `rtmps://` or `rtmp://` URL instead.
 The stream is 1280x720 at 30 fps, encoded as H.264 in an FLV container. The
-renderer currently computes 80,000 flame iterations per frame on the CPU; run
+renderer currently computes 140,000 flame iterations per frame on the CPU; run
 with `--release` for streaming. Stop it with Ctrl-C.
