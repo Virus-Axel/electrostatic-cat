@@ -1,6 +1,7 @@
 use std::env;
 use std::io::{self, BufWriter, Write};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -12,6 +13,7 @@ const WIDTH: usize = 1280;
 const HEIGHT: usize = 720;
 const FRAME_RATE: u32 = 30;
 const POINTS_PER_FRAME: usize = 140_000;
+const FRAME_BUFFER_COUNT: usize = 2;
 const TAU: f32 = std::f32::consts::TAU;
 const FRAME_DURATION: Duration = Duration::from_nanos(1_000_000_000 / FRAME_RATE as u64);
 const TRANSFORMS: [Transform; 4] = [
@@ -481,7 +483,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu]",
     )?;
 
-    let mut renderer = match renderer_mode {
+    let renderer = match renderer_mode {
         RendererMode::Cpu => {
             eprintln!("Using CPU renderer");
             VideoRenderer::Cpu(FlameRenderer::new())
@@ -535,7 +537,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         .stderr(Stdio::inherit())
         .spawn()?;
 
-    let result = send_video(&mut ffmpeg, &mut renderer);
+    let result = send_video(&mut ffmpeg, renderer);
     if let Err(error) = result {
         let status = ffmpeg.wait()?;
         if !status.success() {
@@ -548,33 +550,81 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 fn send_video(
     ffmpeg: &mut Child,
-    renderer: &mut VideoRenderer,
+    renderer: VideoRenderer,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let stdin = ffmpeg
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("could not open ffmpeg input"))?;
     let mut input = BufWriter::new(stdin);
-    let mut frame_number = 0u32;
-    let mut frame = vec![0; WIDTH * HEIGHT * 3];
+    let (free_sender, free_receiver) = mpsc::sync_channel(FRAME_BUFFER_COUNT);
+    let (ready_sender, ready_receiver) = mpsc::sync_channel(FRAME_BUFFER_COUNT);
+    for _ in 0..FRAME_BUFFER_COUNT {
+        free_sender.send(vec![0; WIDTH * HEIGHT * 3])?;
+    }
 
+    thread::scope(|scope| {
+        let worker = scope.spawn(move || {
+            render_frames(renderer, free_receiver, ready_sender, None);
+        });
+        let result = write_rendered_frames(ffmpeg, &mut input, ready_receiver, free_sender);
+        worker
+            .join()
+            .map_err(|_| io::Error::other("frame renderer thread panicked"))?;
+        result
+    })
+}
+
+fn render_frames(
+    mut renderer: VideoRenderer,
+    free_buffers: Receiver<Vec<u8>>,
+    ready_frames: SyncSender<Result<(u32, Vec<u8>), String>>,
+    frame_limit: Option<u32>,
+) {
+    let mut frame_number = 0u32;
     loop {
+        if frame_limit.is_some_and(|limit| frame_number >= limit) {
+            return;
+        }
+        let Ok(mut frame) = free_buffers.recv() else {
+            return;
+        };
         let frame_start = Instant::now();
-        renderer
-            .render(&mut frame, frame_number)
+        if let Err(error) = renderer.render(&mut frame, frame_number) {
+            let _ = ready_frames.send(Err(error));
+            return;
+        }
+        if ready_frames.send(Ok((frame_number, frame))).is_err() {
+            return;
+        }
+        frame_number = frame_number.wrapping_add(1);
+        thread::sleep(FRAME_DURATION.saturating_sub(frame_start.elapsed()));
+    }
+}
+
+fn write_rendered_frames(
+    ffmpeg: &mut Child,
+    input: &mut BufWriter<std::process::ChildStdin>,
+    ready_frames: Receiver<Result<(u32, Vec<u8>), String>>,
+    free_buffers: SyncSender<Vec<u8>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    loop {
+        let (frame_number, frame) = ready_frames
+            .recv()
+            .map_err(|error| io::Error::other(format!("frame renderer stopped: {error}")))?
             .map_err(io::Error::other)?;
         input.write_all(&frame)?;
         input.flush()?;
-        frame_number = frame_number.wrapping_add(1);
+        free_buffers
+            .send(frame)
+            .map_err(|error| io::Error::other(format!("frame renderer stopped: {error}")))?;
 
         if let Some(status) = ffmpeg.try_wait()? {
             return Err(io::Error::other(format!(
-                "ffmpeg exited before the stream ended with {status}"
+                "ffmpeg exited before the stream ended after frame {frame_number} with {status}"
             ))
             .into());
         }
-
-        thread::sleep(FRAME_DURATION.saturating_sub(frame_start.elapsed()));
     }
 }
 
@@ -615,6 +665,38 @@ mod tests {
             lit_pixels > 500,
             "GPU rendered only {lit_pixels} lit pixels"
         );
+    }
+
+    #[test]
+    fn frame_pipeline_reuses_two_buffers_and_preserves_frame_order() {
+        let (free_sender, free_receiver) = mpsc::sync_channel(FRAME_BUFFER_COUNT);
+        let (ready_sender, ready_receiver) = mpsc::sync_channel(FRAME_BUFFER_COUNT);
+        for _ in 0..FRAME_BUFFER_COUNT {
+            free_sender.send(vec![0; WIDTH * HEIGHT * 3]).unwrap();
+        }
+
+        let worker = thread::spawn(move || {
+            render_frames(
+                VideoRenderer::Cpu(FlameRenderer::new()),
+                free_receiver,
+                ready_sender,
+                Some(4),
+            );
+        });
+        let mut buffer_addresses = Vec::new();
+        for expected_frame in 0..4 {
+            let (frame_number, frame) = ready_receiver.recv().unwrap().unwrap();
+            assert_eq!(frame_number, expected_frame);
+            assert!(frame.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]));
+            buffer_addresses.push(frame.as_ptr() as usize);
+            free_sender.send(frame).unwrap();
+        }
+        drop(free_sender);
+        worker.join().unwrap();
+
+        buffer_addresses.sort_unstable();
+        buffer_addresses.dedup();
+        assert_eq!(buffer_addresses.len(), FRAME_BUFFER_COUNT);
     }
 
     #[test]
