@@ -13,6 +13,24 @@ const HEIGHT: usize = 720;
 const FRAME_RATE: u32 = 30;
 const POINTS_PER_FRAME: usize = 140_000;
 const TAU: f32 = std::f32::consts::TAU;
+const AUDIO_SOURCE: &str = concat!(
+    "aevalsrc=exprs=",
+    "0.10*sin(2*PI*55*t+0.7*sin(2*PI*0.07*t))+",
+    "0.055*sin(2*PI*82.41*t+0.5*sin(2*PI*0.09*t))+",
+    "0.035*sin(2*PI*110*t+1.1*sin(2*PI*0.05*t))+",
+    "0.025*sin(2*PI*164.81*t+0.8*sin(2*PI*0.04*t))+",
+    "0.018*sin(2*PI*220*t+0.6*sin(2*PI*0.06*t))+",
+    "0.012*sin(2*PI*329.63*t+0.4*sin(2*PI*0.08*t))",
+    "|",
+    "0.10*sin(2*PI*55.15*t+0.7*sin(2*PI*0.071*t))+",
+    "0.055*sin(2*PI*82.55*t+0.5*sin(2*PI*0.091*t))+",
+    "0.035*sin(2*PI*110.2*t+1.1*sin(2*PI*0.051*t))+",
+    "0.025*sin(2*PI*164.9*t+0.8*sin(2*PI*0.041*t))+",
+    "0.018*sin(2*PI*220.3*t+0.6*sin(2*PI*0.061*t))+",
+    "0.012*sin(2*PI*330*t+0.4*sin(2*PI*0.081*t))",
+    ":s=48000:c=stereo",
+);
+const AUDIO_FILTER: &str = "aecho=0.8:0.88:650|980:0.28|0.18";
 const FRAME_DURATION: Duration = Duration::from_nanos(1_000_000_000 / FRAME_RATE as u64);
 const TRANSFORMS: [Transform; 4] = [
     Transform {
@@ -457,6 +475,7 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut destination = None;
     let mut renderer_mode = RendererMode::Auto;
+    let mut audio_enabled = true;
     let mut args = env::args().skip(1);
     while let Some(argument) = args.next() {
         if argument == "--renderer" {
@@ -466,19 +485,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Some("gpu") => RendererMode::Gpu,
                 _ => return Err("renderer must be one of: auto, cpu, gpu".into()),
             };
+        } else if argument == "--no-audio" {
+            audio_enabled = false;
         } else if argument.starts_with("rtmp://") || argument.starts_with("rtmps://") {
             if destination.replace(argument).is_some() {
                 return Err("expected exactly one RTMP destination URL".into());
             }
         } else {
             return Err(
-                "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu]"
+                "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu] [--no-audio]"
                     .into(),
             );
         }
     }
     let destination = destination.ok_or(
-        "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu]",
+        "usage: electrostatic-cat <rtmp[s]://destination/stream-key> [--renderer auto|cpu|gpu] [--no-audio]",
     )?;
 
     let mut renderer = match renderer_mode {
@@ -503,22 +524,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         },
     };
 
-    let mut ffmpeg = Command::new("ffmpeg")
+    let mut ffmpeg_command = Command::new("ffmpeg");
+    ffmpeg_command.args([
+        "-hide_banner",
+        "-loglevel",
+        "warning",
+        "-f",
+        "rawvideo",
+        "-pixel_format",
+        "rgb24",
+        "-video_size",
+        &format!("{WIDTH}x{HEIGHT}"),
+        "-framerate",
+        &FRAME_RATE.to_string(),
+        "-i",
+        "-",
+    ]);
+    if audio_enabled {
+        ffmpeg_command.args(["-re", "-f", "lavfi", "-i", AUDIO_SOURCE]);
+        ffmpeg_command.args(["-map", "0:v:0", "-map", "1:a:0", "-af", AUDIO_FILTER]);
+        ffmpeg_command.args(["-c:a", "aac", "-b:a", "160k", "-ar", "48000", "-ac", "2"]);
+    } else {
+        ffmpeg_command.args(["-map", "0:v:0", "-an"]);
+    }
+    let mut ffmpeg = ffmpeg_command
         .args([
-            "-hide_banner",
-            "-loglevel",
-            "warning",
-            "-f",
-            "rawvideo",
-            "-pixel_format",
-            "rgb24",
-            "-video_size",
-            &format!("{WIDTH}x{HEIGHT}"),
-            "-framerate",
-            &FRAME_RATE.to_string(),
-            "-i",
-            "-",
-            "-an",
             "-c:v",
             "libx264",
             "-preset",
@@ -581,6 +611,15 @@ fn send_video(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn space_audio_is_stereo_and_uses_spacious_echo() {
+        assert!(AUDIO_SOURCE.starts_with("aevalsrc=exprs="));
+        assert!(AUDIO_SOURCE.ends_with(":s=48000:c=stereo"));
+        assert!(AUDIO_SOURCE.contains("55*t"));
+        assert!(AUDIO_SOURCE.contains("329.63*t"));
+        assert!(AUDIO_FILTER.starts_with("aecho="));
+    }
 
     #[test]
     fn gpu_compute_shader_parses_and_validates() {
