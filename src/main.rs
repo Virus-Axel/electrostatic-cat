@@ -8,6 +8,7 @@ const WIDTH: usize = 1280;
 const HEIGHT: usize = 720;
 const FRAME_RATE: u32 = 30;
 const POINTS_PER_FRAME: usize = 80_000;
+const TAU: f32 = std::f32::consts::TAU;
 const FRAME_DURATION: Duration = Duration::from_nanos(1_000_000_000 / FRAME_RATE as u64);
 const TRANSFORMS: [Transform; 4] = [
     Transform {
@@ -59,6 +60,16 @@ enum Variation {
     Sinusoidal,
 }
 
+impl Variation {
+    fn next(self) -> Self {
+        match self {
+            Self::Swirl => Self::Spherical,
+            Self::Spherical => Self::Sinusoidal,
+            Self::Sinusoidal => Self::Swirl,
+        }
+    }
+}
+
 struct Transform {
     affine: [[f32; 4]; 3],
     variation: Variation,
@@ -90,7 +101,8 @@ impl FlameRenderer {
             }
         }
 
-        let angle = frame_number as f32 * 0.0018;
+        let time = frame_number as f32 / FRAME_RATE as f32;
+        let angle = time * 0.054;
         let (sin_yaw, cos_yaw) = angle.sin_cos();
         let (sin_pitch, cos_pitch) = 0.28f32.sin_cos();
 
@@ -103,37 +115,47 @@ impl FlameRenderer {
                 _ => 3,
             };
             let transform = &TRANSFORMS[transform_index];
+            let phase =
+                time * (0.13 + transform_index as f32 * 0.017) + transform_index as f32 * 1.71;
+            let (sin_phase, cos_phase) = phase.sin_cos();
             let [x, y, z] = self.orbit;
             let affine = &transform.affine;
-            let q = [
+            let mut q = [
                 affine[0][0] * x + affine[0][1] * y + affine[0][2] * z + affine[0][3],
                 affine[1][0] * x + affine[1][1] * y + affine[1][2] * z + affine[1][3],
                 affine[2][0] * x + affine[2][1] * y + affine[2][2] * z + affine[2][3],
             ];
-            let varied = match transform.variation {
-                Variation::Swirl => {
-                    let radius_squared = q[0] * q[0] + q[1] * q[1];
-                    let (sin, cos) = radius_squared.sin_cos();
-                    [q[0] * sin - q[1] * cos, q[0] * cos + q[1] * sin, q[2]]
-                }
-                Variation::Spherical => {
-                    let inverse_radius = 1.0 / (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + 0.35);
-                    [
-                        q[0] * inverse_radius,
-                        q[1] * inverse_radius,
-                        q[2] * inverse_radius,
-                    ]
-                }
-                Variation::Sinusoidal => [q[0].sin(), q[1].sin(), q[2].sin()],
-            };
-            let nonlinear_weight = 1.0 - transform.linear_weight;
-            self.orbit = [
-                transform.linear_weight * q[0] + nonlinear_weight * varied[0],
-                transform.linear_weight * q[1] + nonlinear_weight * varied[1],
-                transform.linear_weight * q[2] + nonlinear_weight * varied[2],
+            let scale = 1.0 + 0.09 * (phase * 0.73).sin();
+            let turn = 0.11 * sin_phase;
+            let (sin_turn, cos_turn) = turn.sin_cos();
+            let rotated_x = (q[0] * cos_turn - q[1] * sin_turn) * scale;
+            let rotated_y = (q[0] * sin_turn + q[1] * cos_turn) * scale;
+            q = [
+                rotated_x + 0.10 * (phase * 0.61).sin(),
+                rotated_y + 0.10 * (phase * 0.53 + 1.0).sin(),
+                q[2] * (1.0 + 0.12 * cos_phase) + 0.08 * (phase * 0.47).sin(),
             ];
-            for (channel, target) in self.color.iter_mut().zip(transform.color) {
-                *channel = *channel * 0.82 + target * 0.18;
+
+            let morph = 0.5 - 0.5 * (TAU * time / 28.0 + transform_index as f32 * 1.37).cos();
+            let from = apply_variation(transform.variation, q, phase);
+            let to = apply_variation(transform.variation.next(), q, phase + 0.8);
+            let varied = [
+                from[0] * (1.0 - morph) + to[0] * morph,
+                from[1] * (1.0 - morph) + to[1] * morph,
+                from[2] * (1.0 - morph) + to[2] * morph,
+            ];
+            let linear_weight =
+                (transform.linear_weight + 0.08 * (phase * 0.41).sin()).clamp(0.45, 0.85);
+            let nonlinear_weight = 1.0 - linear_weight;
+            self.orbit = [
+                linear_weight * q[0] + nonlinear_weight * varied[0],
+                linear_weight * q[1] + nonlinear_weight * varied[1],
+                linear_weight * q[2] + nonlinear_weight * varied[2],
+            ];
+            for (index, (channel, target)) in self.color.iter_mut().zip(transform.color).enumerate()
+            {
+                let palette_wave = 0.82 + 0.18 * (time * 0.19 + index as f32 * 2.1).sin();
+                *channel = *channel * 0.82 + target * palette_wave * 0.18;
             }
 
             let [x, y, z] = self.orbit;
@@ -189,6 +211,31 @@ impl FlameRenderer {
         value ^= value << 5;
         self.rng = value;
         value
+    }
+}
+
+fn apply_variation(variation: Variation, point: [f32; 3], phase: f32) -> [f32; 3] {
+    let [x, y, z] = point;
+    match variation {
+        Variation::Swirl => {
+            let radius_squared = x * x + y * y;
+            let twist = radius_squared * (1.0 + 0.22 * phase.sin());
+            let (sin, cos) = twist.sin_cos();
+            [x * sin - y * cos, x * cos + y * sin, z]
+        }
+        Variation::Spherical => {
+            let radius = x * x + y * y + z * z;
+            let inverse_radius = 1.0 / (radius + 0.35 + 0.08 * phase.cos());
+            [x * inverse_radius, y * inverse_radius, z * inverse_radius]
+        }
+        Variation::Sinusoidal => {
+            let frequency = 1.0 + 0.22 * phase.cos();
+            [
+                (x * frequency + 0.2 * phase.sin()).sin(),
+                (y * frequency + 0.2 * phase.cos()).sin(),
+                (z * frequency + 0.2 * phase.sin()).sin(),
+            ]
+        }
     }
 }
 
@@ -297,5 +344,20 @@ mod tests {
         assert_ne!(first, next);
         assert!(first.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]));
         assert!(first.chunks_exact(3).any(|pixel| pixel[0] != pixel[2]));
+    }
+
+    #[test]
+    fn nonlinear_variations_evolve_without_unbounded_values() {
+        let point = [0.3, -0.2, 0.4];
+        for variation in [
+            Variation::Swirl,
+            Variation::Spherical,
+            Variation::Sinusoidal,
+        ] {
+            let initial = apply_variation(variation, point, 0.0);
+            let evolved = apply_variation(variation, point, 1.7);
+            assert_ne!(initial, evolved);
+            assert!(evolved.into_iter().all(f32::is_finite));
+        }
     }
 }

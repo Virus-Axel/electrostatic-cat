@@ -2,8 +2,10 @@
 
 A CPU 3D fractal-flame streaming prototype. It iterates a set of weighted
 affine maps and nonlinear variations, accumulates point density and color,
-then slowly rotates the projected flame. FFmpeg sends the animated result to
-an RTMP or RTMPS destination.
+then slowly rotates the projected flame. The affine maps, variation blend,
+nonlinear parameters, and palette all drift smoothly over time so the flame
+continually evolves without abruptly changing to a new random image. FFmpeg
+sends the animated result to an RTMP or RTMPS destination.
 
 ## Requirements
 
