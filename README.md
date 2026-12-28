@@ -1,8 +1,9 @@
 # electrostatic-cat
 
-An initial streaming prototype for the 3D fractal-flame project. It generates
-an animated full-color gradient and sends it to an RTMP or RTMPS destination
-using FFmpeg.
+A CPU 3D fractal-flame streaming prototype. It iterates a set of weighted
+affine maps and nonlinear variations, accumulates point density and color,
+then slowly rotates the projected flame. FFmpeg sends the animated result to
+an RTMP or RTMPS destination.
 
 ## Requirements
 
@@ -19,5 +20,6 @@ cargo run --release -- rtmp://live.twitch.tv/app/YOUR_STREAM_KEY
 ```
 
 For a secure/custom RTMP endpoint, pass its `rtmps://` or `rtmp://` URL instead.
-The stream is 1280x720 at 30 fps, encoded as H.264 in an FLV container. Stop it
-with Ctrl-C.
+The stream is 1280x720 at 30 fps, encoded as H.264 in an FLV container. The
+renderer currently computes 80,000 flame iterations per frame on the CPU; run
+with `--release` for streaming. Stop it with Ctrl-C.
