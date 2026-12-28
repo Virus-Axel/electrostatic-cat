@@ -32,8 +32,14 @@ renderer explicitly with `--renderer gpu` or `--renderer cpu`. The GPU backend
 uses `wgpu` compute shaders for the flame iterations and projection, then reads
 generated samples back for density accumulation, tone mapping, and FFmpeg.
 By default, FFmpeg also mixes a generated stereo synth soundtrack into the
-stream: detuned bass and minor-key harmonics with slow modulation and echo.
-It is loudness-normalized to -14 LUFS and limited to -1 dBTP before encoding.
+stream. The bass chord, arpeggio, and house-drum pattern follow the same
+nine variations as the flame—in order: swirl, spherical, sinusoidal,
+horseshoe, polar, disc, heart, popcorn, and Julia. The chord changes with
+each 24-second variation; melody intervals and kick/clap/hat accents also
+shift between sections. A four-on-the-floor kick, backbeat clap, and syncopated
+closed hats give it a space-house groove.
+Detuned stereo voices, compression, and echo add movement and space. The mix
+is loudness-normalized to -14 LUFS and limited to -1 dBTP before encoding.
 Pass `--no-audio` to stream video only.
 Use `--low-res` to stream at 640x360 with 35,000 samples per frame instead of
 1280x720 with 140,000 samples. This reduces both rendering work and output
